@@ -143,9 +143,10 @@ PICO_MINIMO = float(os.environ.get("ROMEO_PICO_MINIMO", "0.01"))  # subido de 0.
 # alguien en darse cuenta de que ya termino de hablar.
 MIN_SILENCIO = float(os.environ.get("ROMEO_MIN_SILENCIO", "0.6"))
 # Umbral del VAD: que tan fuerte/claro debe ser el audio para contarlo como
-# voz. Silero usa 0.5 por defecto; se sube para que el RUIDO AMBIENTE no
-# dispare voz_detectada (que reanudaba la camara y gastaba CPU en reposo).
-VAD_UMBRAL = float(os.environ.get("ROMEO_VAD_UMBRAL", "0.75"))
+# voz. Silero usa 0.5 por defecto. Se dejo en 0.5: el microfono de la placa
+# ESP32-S3 entrega señal baja y con 0.75 no disparaba voz_detectada con voz
+# normal. Subirlo con ROMEO_VAD_UMBRAL si el ruido ambiente molesta.
+VAD_UMBRAL = float(os.environ.get("ROMEO_VAD_UMBRAL", "0.5"))
 IDIOMA = os.environ.get("ROMEO_STT_IDIOMA", "es")
 
 SAMPLE_RATE = 16000
