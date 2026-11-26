@@ -33,8 +33,9 @@ PUERTO = int(os.environ.get("ROMEO_PANEL_PUERTO", "8090"))
 _MSG = re.compile(r"\]: (.*)$")
 _NUM = r"([+-]?\d+\.\d+)"
 _TRANSCRITO = re.compile(r"\[mic\] transcrito: '(.*)'$")
-_ASISTENTE = re.compile(r"^Asistente: (.*)$")
+_ASISTENTE = re.compile(r"^Asistente(?: \[[^\]]*\])?: (.*)$")
 _BASE = re.compile(r"\[afecto\] perfil (\w+): empatia ([\d.]+), base \(" + _NUM + r", " + _NUM + r", " + _NUM + r"\)")
+_CAMBIO_PERFIL = re.compile(r"\[afecto\] perfil cambiado por boton: \w+ -> (\w+) \(empatia ([\d.]+)")
 _VOZ = re.compile(r"\[afecto\] la voz suena a (\w+) \(confianza ([\d.]+)")
 _TEXTO = re.compile(r"\[afecto\] el texto expresa (\w+) \(confianza ([\d.]+)")
 _CARA = re.compile(r"\[afecto\] la camara vio (\w+) \(confianza ([\d.]+)")
@@ -63,6 +64,8 @@ def _leer():
         if (b := _BASE.search(msg)):
             estado["perfil"], estado["empatia"] = b.group(1), float(b.group(2))
             estado["base"] = dict(zip("vad", map(float, b.groups()[2:])))
+        elif (cp := _CAMBIO_PERFIL.search(msg)):
+            estado["perfil"], estado["empatia"] = cp.group(1), float(cp.group(2))
         elif (t := _TRANSCRITO.search(msg)):
             turno = {"texto": t.group(1), "lecturas": [], "fusion": None,
                      "romeo": estado["romeo"], "respuesta": None, "sin_cara": False}
@@ -224,15 +227,71 @@ def trivia():
         return jsonify(ok=False, error=str(e)[:200]), 500
 
 
+def _pub_user_input(texto):
+    """Publica `texto` en /romeo/user_input (mismo patron que /trivia)."""
+    t = texto.replace('"', '\\"')
+    msg = ('{text: "' + t + '", source: "stdin", '
+           't_inicio: 0.0, t_fin: 0.0, ser_etiquetas: [], ser_probabilidades: [], '
+           'ter_etiquetas: [], ter_probabilidades: []}')
+    cmd = ["bash", "-lc",
+           "source /opt/ros/lyrical/setup.bash && "
+           "source ~/ARFORD/ros2_ws/install/setup.bash && "
+           "ros2 topic pub --once /romeo/user_input romeo_interfaces/msg/UserInput '" + msg + "'"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if r.returncode == 0:
+        return jsonify(ok=True)
+    return jsonify(ok=False, error=(r.stderr or r.stdout)[:200]), 500
+
+
+@app.route("/perfil", methods=["POST"])
+def perfil():
+    """Boton: alterna el perfil afectivo OPTIMISTIC <-> EMPATHETIC en caliente.
+    El orquestador lo reconoce (__BOTON_PERFIL__) y conserva el animo actual."""
+    try:
+        return _pub_user_input("__BOTON_PERFIL__")
+    except Exception as e:  # noqa: BLE001
+        return jsonify(ok=False, error=str(e)[:200]), 500
+
+
+@app.route("/decir", methods=["POST"])
+def decir():
+    """Cuadro de texto: Romeo DICE el texto recibido, sin tocar su afecto.
+    El texto llega como form-data 'texto'. Se antepone __DECIR__ para que el
+    orquestador lo reconozca como altavoz manual."""
+    from flask import request as _req
+    texto = (_req.form.get("texto") or _req.args.get("texto") or "").strip()
+    if not texto:
+        return jsonify(ok=False, error="texto vacio"), 400
+    # saltos de linea y comillas fuera: van en UNA linea del topico
+    texto = " ".join(texto.split())
+    try:
+        return _pub_user_input("__DECIR__" + texto)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(ok=False, error=str(e)[:200]), 500
+
+
+@app.route("/transformar", methods=["POST"])
+def transformar():
+    """Boton: muestra las caras de transformacion (bostezo -> pingpong ->
+    transformacion). Manda el texto 'transforma', que el orquestador ya
+    reconoce igual que por voz."""
+    try:
+        return _pub_user_input("__BOTON_CARAS__")
+    except Exception as e:  # noqa: BLE001
+        return jsonify(ok=False, error=str(e)[:200]), 500
+
+
 PAGINA = r"""<!doctype html>
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Romeo en vivo</title>
 <link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Manrope:wght@400;600;700;800&display=swap">
-<style>/*TEMA*/</style></head><body>
+<style>/*TEMA*/
+.barra-decir{display:flex;gap:.5rem;margin:.6rem 0;align-items:center}.txt-decir{flex:1;min-width:0;padding:.55rem .8rem;border:1px solid var(--linea,#ccc);border-radius:.5rem;font-size:1rem;font-family:inherit;background:var(--fondo,#fff);color:inherit}
+.perfil-badge{display:inline-block;padding:.25rem .7rem;border-radius:999px;background:var(--romeo,#e8501c);color:#fff;font-weight:700;font-size:.85rem;margin-left:.6rem;vertical-align:middle}</style></head><body>
 <header class="top"><div class="top-in"><p class="marca"><span class="rombo" style="background:var(--romeo)"></span>ROMEO</p><nav class="nav"><a href="./" class="aqui">En vivo</a><a href="calculo">Cálculo VAD</a><a href="carrito">Carrito</a></nav><span class="vivo"><i></i><span id="estado">Leyendo el log…</span></span></div></header>
 <main>
-  <div class="barra-trivia"><button id="btn-trivia" class="btn-trivia" onclick="irTrivia()">▶ Entrar a la trivia</button><span id="trivia-msg" class="trivia-msg"></span></div>
+  <div class="barra-trivia"><button id="btn-trivia" class="btn-trivia" onclick="irTrivia()">Entrar a la trivia</button><button id="btn-perfil" class="btn-trivia" onclick="cambiarPerfil()">Cambiar perfil</button><button id="btn-transf" class="btn-trivia" onclick="transformar()">Transformación</button><span id="perfil-badge" class="perfil-badge">perfil: —</span><span id="trivia-msg" class="trivia-msg"></span></div><div class="barra-decir"><input id="txt-decir" class="txt-decir" type="text" placeholder="Escribe lo que Romeo debe decir..." maxlength="300" onkeydown="if(event.key==='Enter')decir()"><button id="btn-decir" class="btn-trivia" onclick="decir()">Decir</button></div>
   <section class="tarjeta"><h2>Cuadros capturados del último turno</h2><div class="cuadros-grid" id="cuadros"><span class="cara-vacio">Aún no hay cuadros. Háblale a Romeo.</span></div></section>
   <div class="dos">
     <section class="tarjeta"><h2>Lo que entendió</h2><p class="frase vacio" id="texto">—</p><div class="medidores" id="lecturas"></div></section>
@@ -384,6 +443,7 @@ const lect = (t) => t.lecturas.map((l) => `${l.fuente.split(" ")[0]}: ${EMO[l.em
 function mostrar(d) {
   datos = d;
   $("estado").textContent = d.error || `En vivo · perfil ${d.perfil || "—"} (empatía ${d.empatia ?? "—"}) · ${d.turnos.length} frases`;
+  { const pb=document.getElementById("perfil-badge"); if(pb){ const pf=d.perfil||"—"; pb.textContent = pf==="OPTIMISTIC" ? "Perfil: OPTIMISTA" : pf==="EMPATHETIC" ? "Perfil: EMPÁTICO" : "perfil: —"; } }
   const ult = d.turnos[d.turnos.length - 1];
   if (ult) {
     $("texto").className = "frase"; $("texto").textContent = ult.texto;
@@ -433,6 +493,40 @@ async function irTrivia() {
     m.textContent = d.ok ? "¡Trivia iniciada!" : ("Error: " + (d.error||""));
   } catch (e) { m.textContent = "Sin conexión"; }
   setTimeout(() => { b.disabled = false; m.textContent = ""; }, 4000);
+}
+
+async function cambiarPerfil(){
+  const b=document.getElementById('btn-perfil'), msg=document.getElementById('trivia-msg');
+  b.disabled=true; msg.textContent='Cambiando perfil...';
+  try{
+    const r=await fetch('perfil',{method:'POST'}); const d=await r.json();
+    msg.textContent = d.ok ? 'Perfil cambiado.' : ('Error: '+(d.error||''));
+  }catch(e){ msg.textContent='Error: '+e; }
+  setTimeout(()=>{b.disabled=false; msg.textContent='';}, 2500);
+}
+
+async function transformar(){
+  const b=document.getElementById('btn-transf'), msg=document.getElementById('trivia-msg');
+  b.disabled=true; msg.textContent='Transformación...';
+  try{
+    const r=await fetch('transformar',{method:'POST'}); const d=await r.json();
+    msg.textContent = d.ok ? 'Mostrando transformación.' : ('Error: '+(d.error||''));
+  }catch(e){ msg.textContent='Error: '+e; }
+  setTimeout(()=>{b.disabled=false; msg.textContent='';}, 3000);
+}
+
+async function decir(){
+  const inp=document.getElementById('txt-decir'), b=document.getElementById('btn-decir'), msg=document.getElementById('trivia-msg');
+  const texto=(inp.value||'').trim();
+  if(!texto){ msg.textContent='Escribe algo primero.'; setTimeout(()=>msg.textContent='',2000); return; }
+  b.disabled=true; msg.textContent='Diciendo...';
+  try{
+    const fd=new FormData(); fd.append('texto', texto);
+    const r=await fetch('decir',{method:'POST',body:fd}); const d=await r.json();
+    msg.textContent = d.ok ? 'Dicho.' : ('Error: '+(d.error||''));
+    if(d.ok) inp.value='';
+  }catch(e){ msg.textContent='Error: '+e; }
+  setTimeout(()=>{b.disabled=false; msg.textContent='';}, 2500);
 }
 // Galeria: muestra los N cuadros de cara del ultimo turno, cada 1.5s.
 let _tsCuadros = -1;

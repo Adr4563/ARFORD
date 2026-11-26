@@ -1134,6 +1134,34 @@ class OrchestratorNode(Node):
         # en cola los cuatro hilos quedaban bloqueados -- no quedaba ninguno
         # para recibir la respuesta de /romeo/speak, cada frase esperaba
         # los 60 s del timeout y las respuestas llegaban desfasadas.
+        # Botones de CONTROL del panel (perfil, caras): se atienden ANTES
+        # del lock de turno. Son acciones de control, no turnos de dialogo,
+        # asi que no deben descartarse porque Romeo este hablando o pensando.
+        _ctrl = (msg.text or "").strip()
+        if _ctrl == "__BOTON_PERFIL__":
+            actual = self._afecto.perfil
+            nuevo = "EMPATHETIC" if actual == "OPTIMISTIC" else "OPTIMISTIC"
+            efectivo = self._afecto.cambiar_perfil(nuevo)
+            self.get_logger().info(
+                f"[afecto] perfil cambiado por boton: {actual} -> {efectivo} "
+                f"(empatia {self._afecto.empatia}, base {self._afecto.animo_base})")
+            return
+        if _ctrl == "__BOTON_CARAS__":
+            orden = ordenes.interpretar("transforma")
+            if orden is not None:
+                self.get_logger().info("[caras] transformacion por boton del panel")
+                self._obedecer(orden)
+            return
+        # CUADRO DE TEXTO (panel): Romeo DICE el texto tal cual, sin pasar
+        # por el afecto. Formato "__DECIR__<texto>". Es un altavoz manual:
+        # no mueve el animo, no cuenta como turno, no toca PULSE/ROSE/AEB.
+        if _ctrl.startswith("__DECIR__"):
+            texto = _ctrl[len("__DECIR__"):].strip()
+            if texto:
+                self.get_logger().info(f"[decir] altavoz manual: {texto!r}")
+                self._bridge.hablar(texto)
+            return
+
         if not self._turno_lock.acquire(blocking=False):
             self.get_logger().info(
                 f"[turno] Romeo sigue con el turno anterior, se descarta: {msg.text!r}")
@@ -1290,6 +1318,16 @@ class OrchestratorNode(Node):
 
     def _turno_medido(self, entrada, t_inicio, t_fin, ser, ter_nn):
 
+        # ORDENES DIRECTAS ("pon cara feliz", "gira 360", "ponte triste")
+        # ANTES de tocar el afecto: una orden es un mando explicito, no un
+        # turno de dialogo, asi que NO debe pasar por PULSE/ROSE/AEB ni mover
+        # el animo de Romeo ni contar como turno medido. Se ejecuta y se sale.
+        orden = ordenes.interpretar(entrada)
+        if orden is not None:
+            self.get_logger().info("[orden] directa, no pasa por el afecto")
+            self._obedecer(orden)
+            return
+
         # Nuevo turno: avanza el turn_id (une CSV y traza sin depender del
         # reloj). Se hace al entrar para que la fila y su traza compartan el
         # mismo numero aunque el turno se descarte luego.
@@ -1445,10 +1483,6 @@ class OrchestratorNode(Node):
         # LLM no mueve el carrito ni cambia la cara, y afinado en
         # EmpatheticDialogues a "gira" contesta algo empatico. Ver
         # ordenes.py para por que lo decide una tabla y no el modelo.
-        orden = ordenes.interpretar(entrada)
-        if orden is not None:
-            self._obedecer(orden)
-            return
 
         if self._pregunta_capacidades(entrada):
             respuesta = frases.una(frases.CAPACIDADES)

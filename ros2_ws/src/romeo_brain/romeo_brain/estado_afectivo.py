@@ -556,6 +556,18 @@ class EstadoAfectivo:
         self.decaimiento = p["decaimiento"] if decaimiento is None else decaimiento
         self.latencia = p["latencia"] if latencia is None else latencia
         self.paso = PASO_DECAIMIENTO if paso is None else paso
+
+    def cambiar_perfil(self, nombre):
+        """Cambia el perfil (OPTIMISTIC/EMPATHETIC) EN CALIENTE sin resetear
+        el animo: conserva self.vector y solo ajusta empatia, animo_base y
+        decaimiento, asi el cambio se nota de ahi en adelante, no de golpe.
+        Devuelve el nombre efectivo del perfil."""
+        p, self.perfil = parametros_de_perfil(nombre)
+        self.empatia = p["empatia"]
+        self.animo_base = tuple(p["animo_base"])
+        self.decaimiento = p["decaimiento"]
+        self.latencia = p["latencia"]
+        return self.perfil
         self.vector = self.animo_base
         self._ultimo_estimulo = None
         # Nivel L1-L4 que calculo el metodo de Rocha en la ultima
