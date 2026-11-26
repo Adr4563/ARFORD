@@ -60,7 +60,7 @@ class VisualizationFacesNode(LifecycleNode):
         # habla (cara deformada al articular), se mide su REACCION justo
         # despues de terminar. Si >0, la ventana de resumen pasa a ser
         # [t_fin, t_fin + fer_post_seg] en lugar de [t_inicio, t_fin].
-        self.declare_parameter("fer_post_seg", 1.35)  # HARDCODE: 1.0s tras hablar = 5 cuadros a 5fps
+        self.declare_parameter("fer_post_seg", 1.20)  # HARDCODE: 1.0s tras hablar = 5 cuadros a 5fps
         self.declare_parameter('fer_resolucion', [320, 240])
         self._activo = False
         self._display = None

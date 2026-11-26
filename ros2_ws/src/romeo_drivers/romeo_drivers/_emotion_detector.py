@@ -427,6 +427,10 @@ class DetectorEmocion:
             import glob as _g
             with self._lock:
                 imgs = [d for t, d in self._cuadros_img if t0 <= t <= t1]
+            # Mismo limite que el resumen (resumen()): el panel muestra SOLO
+            # los primeros N cuadros que de verdad entraron al calculo, no
+            # todos los de la ventana, para no confundir.
+            imgs = imgs[:self.FER_N_CUADROS]
             for viejo in _g.glob(os.path.join(carpeta, "cara_*.jpg")):
                 try:
                     os.remove(viejo)

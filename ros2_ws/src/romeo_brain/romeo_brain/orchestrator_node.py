@@ -961,6 +961,13 @@ class OrchestratorNode(Node):
             # pegada al enunciado de la proxima pregunta (que el usuario aun
             # no contesto).
             self._mostrar_cara_reposo()
+            # Gesto fisico del AEB tambien en trivia: si el animo llega a
+            # L3-L4, el carrito hace el gesto (avanza/retrocede y vuelve),
+            # igual que en el chat. Antes la trivia solo tomaba la cara.
+            comp_trivia = self._comportamiento()
+            if comp_trivia.get("movimiento"):
+                self.get_logger().info(f"[aeb] gesto (trivia): {comp_trivia['movimiento']}")
+                self._ejecutar_gesto(comp_trivia["movimiento"])
 
             if not self._preguntar_siguiente():
                 self._cerrar_tanda()
