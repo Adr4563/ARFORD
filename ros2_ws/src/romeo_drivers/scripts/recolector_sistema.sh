@@ -25,7 +25,7 @@ FECHA="$(date +%Y%m%d_%H%M%S)"
 CSV="${ROMEO_SISTEMA_CSV:-$HOME/romeo/mediciones/sistema_${FECHA}.csv}"
 mkdir -p "$(dirname "$CSV")"
 
-echo "t,cpu_total_pct,temp_c,ram_usada_mb,ram_total_mb,cpu_camara_pct,cpu_mpv_pct" > "$CSV"
+echo "t,cpu_total_pct,temp_c,ram_usada_mb,ram_total_mb,cpu_camara_pct,cpu_mpv_pct,cpu_communication_pct,ram_communication_mb,cpu_expression_pct,ram_expression_mb,cpu_moving_pct,ram_moving_mb,cpu_orchestrator_pct,ram_orchestrator_mb" > "$CSV"
 echo "[recolector] escribiendo en $CSV cada ${INTERVALO}s (Ctrl+C para parar)"
 
 # %CPU total: se calcula a partir de /proc/stat entre dos lecturas.
@@ -78,6 +78,22 @@ while true; do
   [ -z "$cpu_cam" ] && cpu_cam="0.0"
   [ -z "$cpu_mpv" ] && cpu_mpv="0.0"
 
-  echo "${AHORA},${cpu_total},${temp},${ram_usada},${ram_total},${cpu_cam},${cpu_mpv}" >> "$CSV"
+  # %CPU y RAM (MB) de CADA uno de los 4 nodos de Romeo, por separado. Se
+  # identifican por el nombre del ejecutable en la linea de comando. ps da
+  # %cpu y rss (KB); se suma por si un nodo tiene varios hilos/procesos.
+  medir_nodo() {
+    ps -eo %cpu,rss,args 2>/dev/null \
+      | grep -E "lib/.*/$1" | grep -v grep \
+      | awk '{c+=$1; r+=$2} END{printf "%.1f %.0f", c+0, (r+0)/1024}'
+  }
+  read cpu_comm ram_comm <<< "$(medir_nodo communication_node)"
+  read cpu_expr ram_expr <<< "$(medir_nodo expression_faces_node)"
+  read cpu_mov  ram_mov  <<< "$(medir_nodo moving_control_node)"
+  read cpu_orch ram_orch <<< "$(medir_nodo orchestrator_node)"
+  for v in cpu_comm ram_comm cpu_expr ram_expr cpu_mov ram_mov cpu_orch ram_orch; do
+    [ -z "${!v}" ] && eval "$v=0"
+  done
+
+  echo "${AHORA},${cpu_total},${temp},${ram_usada},${ram_total},${cpu_cam},${cpu_mpv},${cpu_comm},${ram_comm},${cpu_expr},${ram_expr},${cpu_mov},${ram_mov},${cpu_orch},${ram_orch}" >> "$CSV"
   sleep "$INTERVALO"
 done

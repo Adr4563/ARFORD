@@ -514,9 +514,10 @@ class OrchestratorNode(Node):
             probs_s, etiquetas_s)
         if vector is None:
             return
+        modo_ser = ("frase directa" if estado_afectivo.VENTANA_SER <= 1
+                    else f"ventana de {estado_afectivo.VENTANA_SER}")
         self.get_logger().info(
-            f"[afecto] la voz suena a {dominante} (confianza {c:.2f}, "
-            f"ventana de {estado_afectivo.tam_ventana_ser()})")
+            f"[afecto] la voz suena a {dominante} (confianza {c:.2f}, {modo_ser})")
         self._lecturas_turno.append(("SER", vector, c, dominante))
         self._trazar_lectura("SER", probs_s, etiquetas_s)
 
