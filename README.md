@@ -18,6 +18,7 @@ Este repositorio contiene la versión **ROS 2** del robot: 4 paquetes que reempl
 - [Hardware](#hardware)
 - [Modelos de lenguaje (Ollama)](#modelos-de-lenguaje-ollama)
 - [Voz](#voz)
+- [Modelos de IA y sus parámetros](#modelos-de-ia-y-sus-parámetros)
 - [Datos](#datos)
 - [Estructura del repositorio](#estructura-del-repositorio)
 - [Inicio rápido](#inicio-rápido)
@@ -32,7 +33,7 @@ Este repositorio contiene la versión **ROS 2** del robot: 4 paquetes que reempl
 | Modo | Qué ocurre |
 |---|---|
 | **Chat libre** | Conversa de forma abierta con gemma3:4b y recuerda los últimos turnos. Adapta el tono al ánimo de Romeo, que sigue al de la persona. |
-| **Trivia** | Empieza al decir «trivia» y encadena preguntas al azar de un banco de 185 (sin las de canciones ni las del juego de caras) hasta que la persona pide parar. Una IA decide si acertó y comenta como una persona, con un tono que cambia según el ánimo de Romeo. |
+| **Trivia** | Empieza al decir «trivia» y encadena preguntas al azar del banco (211 filas, 200 con respuesta; se excluyen las 5 de canciones) hasta que la persona pide parar. Una IA decide si acertó y comenta como una persona, con un tono que cambia según el ánimo de Romeo. |
 | **Juego de emociones** | Pide al usuario que imite una expresión ("¡Hazme una cara de feliz!"), la reconoce con la cámara y le dice si acertó. |
 
 En cada reacción, ROMEO sigue siempre el mismo **orden**: primero habla y después cambia de cara. Esa secuencia fija hace que la interacción sea predecible. El único movimiento del carrito lo decide la capa afectiva (AEB).
@@ -51,6 +52,8 @@ Si falta algún componente (cámara, carrito, pantalla), el robot sigue conversa
 | **Cámara** | Raspberry Pi AI Camera (Sony IMX500) | `picamera2` |
 | **Pantalla** | MPI5008, 5 pulgadas, 800 × 480, HDMI, sin sesión gráfica (headless) | `mpv --vo=drm` |
 | **Audio** | Waveshare ESP32-S3-AUDIO-Board (micrófonos y altavoz) | USB Audio Class 2.0 |
+| **Alimentación — Raspberry Pi** | Power bank Juzler, 10 000 mAh, carga rápida 22.5 W | USB-C (5 V) |
+| **Alimentación — motores** | Pack Li-Ion New9220, 7.2 V (2S), 2600 mAh | A los drivers L298N |
 
 ### Protocolo de motores
 
@@ -111,7 +114,7 @@ Ollama corre **en la PC**, no en la Pi, y se usa su API compatible con OpenAI (`
 
 ### Salida (lo que dice ROMEO)
 
-El TTS corre en la PC (`tts_server.py`, puerto 8083): **Piper VITS, voz `es_MX-claude-high`**, con sherpa-onnx. La Pi pide el audio y lo reproduce en la placa de audio. `voz_motor` admite `vits` (por defecto) y `piper`. ROMEO espera a terminar de hablar antes de continuar con el turno.
+El TTS corre en la PC (`tts_server.py`, puerto 8083): por defecto **Piper VITS, voz `es_MX-claude-high`**, con sherpa-onnx. También puede usar **Supertonic M5** (voz infantil aguda, +5 semitonos) con `ROMEO_TTS_MOTOR=supertonic`. La Pi pide el audio y lo reproduce en la placa de audio. `voz_motor` admite `vits` (por defecto) y `piper`. ROMEO espera a terminar de hablar antes de continuar con el turno. Los parámetros de cada motor están en [Modelos de IA y sus parámetros](#modelos-de-ia-y-sus-parámetros).
 
 ### Entrada (lo que dice el usuario)
 
@@ -122,6 +125,46 @@ El micrófono es el de la placa de audio. La Pi detecta el inicio y el fin de ca
 - la emoción del texto (**TER**, RoBERTuito).
 
 Mientras Romeo suena, el audio que entra se descarta para que no se transcriba a sí mismo. Si llega una frase mientras sigue el turno anterior, también se descarta.
+
+---
+
+## Modelos de IA y sus parámetros
+
+Resumen de cada modelo con sus valores por defecto reales (tomados del código). Todos los que llevan prefijo `ROMEO_` son variables de entorno ajustables sin recompilar.
+
+### Percepción y lenguaje
+
+| Función | Modelo | Dónde corre | Parámetros / umbrales por defecto |
+|---|---|---|---|
+| **STT** (voz → texto) | NVIDIA FastConformer transducer, español (`ROMEO_STT_MOTOR=nemo`) | PC, puerto 8082 | `ROMEO_STT_HILOS=2`, `ROMEO_STT_IDIOMA=es`, `SAMPLE_RATE=16000`. Alternativa: whisper (`ROMEO_STT_TAM=tiny`) |
+| **VAD** (detección de voz) | Silero VAD (`silero_vad.onnx`) | Pi | `ROMEO_VAD_UMBRAL=0.5` (umbral de voz), `ROMEO_MIN_SILENCIO=0.6 s` (silencio para cerrar la frase) |
+| **SER** (emoción de la voz) | emotion2vec+ (`emotion2vec_plus_base`, vía FunASR) | PC, puerto 8082 | Ventana `ROMEO_VENTANA_SER` (1 directa; el launcher usa 5) |
+| **TER** (emoción del texto) | RoBERTuito (`robertuito-emotion-analysis`) | PC, puerto 8082 | Ventana `ROMEO_VENTANA_TER` (1 directa; el launcher usa 5) |
+| **FER — detección** | YuNet (`face_detection_yunet_2023mar.onnx`, ~230 KB) | Pi (CPU) | Encuentra la cara en el cuadro |
+| **FER — clasificación** | HSEmotion EfficientNet-B0 (AffectNet, 8 clases → 4) (`ROMEO_FER_MODELO=hsemotion`) | Pi (CPU) | `fer_fps=5.0`, `fer_resolucion=[320,240]`, N=5 cuadros por turno, `fer_bajo_demanda=true` (solo mientras hay voz) |
+| **LLM** (chat y trivia) | gemma3:4b (Ollama, sin fine-tuning) | PC, puerto 11434 | Chat `temperature=0.7`; trivia veredicto `0.0` + comentario `0.7`; `frequency_penalty=0.6`, `presence_penalty=0.6`; sin tope de tokens |
+
+Normalización del audio del micrófono (en la Pi): el micrófono de la placa entrega señal muy baja, así que `_stt_engine.py` amplifica hasta `PICO_OBJETIVO=0.9` con un tope `GANANCIA_MAX=20×` y descarta como silencio lo que no supere `PICO_MINIMO=0.01`.
+
+### Voz de salida (TTS)
+
+El servidor TTS (`tts_server.py`, puerto 8083) tiene dos motores, uno a la vez con `ROMEO_TTS_MOTOR`:
+
+| Motor | Voz | Parámetros por defecto |
+|---|---|---|
+| `vits` (por defecto) | Piper VITS, `es_MX-claude-high` | `ROMEO_TTS_RUIDO=0.667` (noise_scale), `ROMEO_TTS_RUIDO_W=0.8` (noise_scale_w), `ROMEO_TTS_DURACION=1.0` (length_scale) |
+| `supertonic` | Supertonic M5 (voz infantil aguda) | `ROMEO_TTS_SID=4`, `ROMEO_TTS_SEMITONOS=5` (sube el tono), `ROMEO_TTS_PASOS=12` |
+
+### Capa afectiva (PULSE / ROSE / AEB)
+
+No usa IA: es aritmética en el espacio **VAD** (valencia, activación, dominancia), cada eje de −1 a +1. Dos perfiles (`perfil_afectivo`):
+
+| Perfil | Empatía | Ánimo base (V, A, D) | Decaimiento | Latencia |
+|---|---|---|---|---|
+| **OPTIMISTIC** | 0.4 | (0.40, 0.30, 0.20) | 0.3 | 3.0 s |
+| **EMPATHETIC** | 1.0 | (0.20, 0.10, 0.00) | 0.3 | 3.0 s |
+
+Anclajes VAD de las emociones (Russell/Mehrabian): neutral (0, 0, 0), felicidad (0.76, 0.48, 0.35), tristeza (−0.63, −0.27, −0.33), enojo (−0.51, 0.59, 0.25). Otros parámetros: zona neutra `ROMEO_FRACCION_NEUTRAL=0.20` (frontera entre la cara neutral L0 y la cara de emoción L1, repartida luego en L1–L4), paso de decaimiento `ROMEO_PASO_DECAIMIENTO=20.0 s`. El perfil se puede cambiar en caliente desde el panel sin reiniciar.
 
 ---
 

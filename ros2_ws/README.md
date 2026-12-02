@@ -2,7 +2,7 @@
 
 Documentación técnica de los 4 paquetes ROS 2 del robot ARFORD. Para saber qué es ARFORD, su hardware, los modelos de IA y los datos que usa, ver el [README principal](../README.md).
 
-> **Estado:** escrito y verificado en una máquina **sin ROS 2 instalado**. La sintaxis de cada `.py` pasa `python -m py_compile` y cada paquete tiene la estructura que exige `colcon` (`package.xml`, `setup.py` o `CMakeLists.txt`, `resource/<paquete>`, `entry_points`). **Todavía no se ha corrido `colcon build` ni `ros2 launch`.** Antes de darlo por funcional hay que seguir la sección [Verificación](#verificación) en la Raspberry Pi, que corre **ROS 2 lyrical** sobre Ubuntu.
+> **Estado:** **funcionando en el robot.** Compilado con `colcon build` y ejecutado con `ros2 launch` en la Raspberry Pi (ROS 2 lyrical sobre Ubuntu), con la PC sirviendo el LLM, STT, SER, TER y TTS. Se han probado el flujo de un turno hablado completo, la Trivia, el juego de caras, la capa afectiva y el panel en vivo. La sección [Verificación](#verificación) describe las comprobaciones.
 
 ---
 
@@ -168,6 +168,7 @@ Los valores de `MotionCommand` son los mismos comandos de texto que ya entiende 
 | `expression_faces_node` | `fer_bajo_demanda` | `true` (analiza caras solo mientras alguien habla) |
 | `expression_faces_node` | `fer_ventana_seg` | `1.5` |
 | `expression_faces_node` | `fer_resolucion` | `[320, 240]` |
+| `expression_faces_node` | `fer_modelo` (`ROMEO_FER_MODELO`) | `ferplus` en el código; el `lanzar_romeo.sh` usa `hsemotion` (EfficientNet-B0, AffectNet) |
 | `moving_control_node` | `carrito_port` | `/dev/ttyACM0` |
 | `orchestrator_node` | `perfil_afectivo` | `OPTIMISTIC` (`OPTIMISTIC` \| `EMPATHETIC`) |
 
@@ -202,6 +203,10 @@ Los parámetros ROS 2 `stt_tam` y `stt_hilos` tienen prioridad sobre `ROMEO_STT_
 | `ROMEO_STT_HILOS` | `2` | Hilos de onnxruntime (lo sobreescribe `stt_hilos`) |
 | `ROMEO_STT_IDIOMA` | `es` | Idioma del audio |
 | `ROMEO_STT_NORMALIZAR` | `1` | `0` desactiva la normalización de volumen |
+| `ROMEO_VAD_UMBRAL` | `0.5` | Umbral del VAD Silero (bajado de 0.75: el micrófono de la placa da señal baja). Subirlo si el ruido ambiente dispara voz |
+| `ROMEO_MIN_SILENCIO` | `0.6` | Segundos de silencio para dar la frase por terminada |
+| `ROMEO_PICO_MINIMO` | `0.01` | Pico mínimo para no descartar la grabación como silencio |
+| `ROMEO_VENTANA_SER`, `ROMEO_VENTANA_TER` | `1` (el `lanzar_romeo.sh` usa `5`) | Tamaño de ventana para suavizar SER/TER (mediana de las últimas N frases) |
 
 La normalización **no es opcional en la práctica**: el micrófono de la placa entrega la señal muy floja (pico del 26-31 % de la escala hablándole de cerca), y con ese nivel whisper alucina en vez de transcribir — devolvía `[MÚSICA]` o repetía "hola, hola, hola…". Ver el detalle en `_stt_engine.py`.
 
@@ -330,6 +335,19 @@ Las caras del veredicto de la trivia y del juego de caras no las toca el AEB: sa
 
 Cada paso del cálculo se registra en `traza_afectiva.py` y se ve en vivo en la página `/calculo` de `pruebas/panel_robot/panel.py`.
 
+### Panel en vivo (`pruebas/panel_robot/panel.py`, puerto 8090)
+
+El panel lee el log de `ros2 launch` y muestra en vivo lo que entiende y responde Romeo, los cuadros de la cámara, el ánimo (VAD) y el perfil actual. Incluye botones de control que publican en `/romeo/user_input` y se atienden **antes del lock de turno**, así que funcionan aunque Romeo esté hablando o pensando:
+
+| Botón / control | Qué hace | ¿Toca el afecto? |
+|---|---|---|
+| **Entrar a la trivia** (`__BOTON_TRIVIA__`) | Arranca la trivia directamente | No |
+| **Cambiar perfil** (`__BOTON_PERFIL__`) | Alterna OPTIMISTIC ↔ EMPATHETIC en caliente, conservando el ánimo actual (solo cambia empatía, base y decaimiento) | No |
+| **Transformación** (`__BOTON_CARAS__`) | Reproduce la secuencia de caras bostezo → pingpong → transformación | No |
+| **Cuadro de texto** (`__DECIR__`) | Romeo dice el texto escrito por TTS, como un altavoz manual | **No** — no mueve el ánimo ni cuenta como turno |
+
+Las **órdenes directas** por voz ("pon cara feliz", "gira 360", "ponte triste", "transforma") se interpretan **antes** de la capa afectiva: se ejecutan sin pasar por PULSE/ROSE/AEB y no mueven el ánimo de Romeo.
+
 ---
 
 ## Decisiones de diseño
@@ -371,12 +389,11 @@ Cada paso del cálculo se registra en `traza_afectiva.py` y se ve en vivo en la 
 
 ## Limitaciones conocidas
 
-- **Sin probar en ROS 2 real ni en el hardware.** Están verificados la sintaxis de todos los `.py`, los `package.xml`, el YAML de parámetros y los tipos de los parámetros del launch. El comportamiento en la Pi, no: hace falta `colcon build` y una sesión con el robot.
 - **`ROTATE360` sin calibrar.** Son 6 pulsos de `RR` aproximados, y no se sabe cuántos grados gira cada uno.
-- **El micrófono da la señal muy floja.** Funciona (RMS 148.6 medido en la Pi), pero la normalización de `_stt_engine.py` tiene que amplificar al tope (20×) para que whisper no alucine. Hablarle de cerca sigue siendo necesario.
+- **El micrófono da la señal muy floja.** Funciona (RMS 148.6 medido en la Pi), pero la normalización de `_stt_engine.py` tiene que amplificar al tope (20×) para que el STT no alucine, y el umbral del VAD se bajó a 0.5 (de 0.75) para que detecte la voz. Hablarle de cerca sigue siendo necesario.
 - **El audio depende de pipewire.** `sounddevice` aborta si no hay servidor de audio, en vez de caer a ALSA. Si el micrófono deja de funcionar, comprobar `systemctl --user is-active pipewire-pulse` antes de buscar en otro sitio.
 - **Sin streaming por ROS 2.** `llama_client.py` admite streaming token a token (`on_token`), pero `Speak` recibe el texto completo.
-- **Un solo motor de voz, sin respaldo.** Piper es la única voz (edge-tts se eliminó por sintetizar en la nube). Si falta el modelo `.onnx`, ARFORD arranca igual pero **mudo**: avisa en el log y el texto solo queda ahí.
+- **TTS sin respaldo local automático.** El `tts_server.py` de la PC ofrece dos motores (`vits` por defecto y `supertonic`, voz infantil), pero si el servidor remoto no contesta ARFORD **no cae** a síntesis local: avisa en el log y no dice esa frase (edge-tts se eliminó por sintetizar en la nube).
 - **Juego de emociones lento.** Un turno tarda ~16.8 s: cámara 8.7 s (52 %), voz 4.8 s (28.5 %) y LLM 3.3 s (19.4 %).
 - **La música de fondo se cuela en el micrófono.** `PlayMusic` con `esperar=false` devuelve en cuanto lanza `mpv`, así que `communication_node` no sabe cuándo termina de sonar y no puede silenciar el STT ese rato. Con `Speak` y con `esperar=true` sí se silencia.
 - **Sin watchdog en los motores.** Si `orchestrator_node` muere justo después de publicar `F`, el carrito sigue andando: nadie manda `S`. Conviene un timeout en `_cart_serial.py`.
