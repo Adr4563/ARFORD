@@ -23,9 +23,6 @@ Este repositorio contiene la versión **ROS 2** del robot: 4 paquetes que reempl
 - [Estructura del repositorio](#estructura-del-repositorio)
 - [Inicio rápido](#inicio-rápido)
 
-> **Revisión pendiente:** los problemas abiertos están en
-> [`docs/REVISION-PENDIENTE.md`](docs/REVISION-PENDIENTE.md).
-
 ---
 
 ## Qué hace ROMEO
