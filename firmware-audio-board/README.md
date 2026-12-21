@@ -169,7 +169,7 @@ Si vuelve a dar silencio, sigue disponible la **compilación de diagnóstico** (
 
 ### Corregido (21 dic 2026): altavoz distorsionado y micrófono débil
 
-Sin probar todavía en la placa: hay que reflashear (modo BOOT) para que tenga efecto. Compilado sin errores contra IDF 5.5.1 + `esp_codec_dev` 1.3.5.
+Compilado sin errores contra IDF 5.5.1 + `esp_codec_dev` 1.3.5 y flasheado en la placa el 21 dic 2026 (esptool 5.1.0, binario combinado en 0x0). Windows la enumera como **Romeo Audio Board** (VID 303A, PID 8000). Tras flashear hay que desconectar y reconectar el USB sin BOOT: el reinicio por RTS no la saca del modo descarga.
 
 1. **Altavoz recortado (distorsión).** `esp_codec_dev` traduce el volumen 0–100 a −50…0 dB y además le suma 3.6 dB de "ganancia de hardware" (`20·log10(3.3/5.0)`, que se resta en `es8311_set_vol`). Con el host al 100 % —valor por defecto en Windows y ALSA— el DAC quedaba en **+3.6 dB, por encima de la escala completa**, y la voz recortaba antes de llegar al NS4150B. Por eso sonaba igual de mal en la Pi que en la PC. Ahora el volumen del host se escala a `0–VOLUMEN_MAX` (75 → máximo real −8.9 dB). Ajustable en `romeo_audio_main.c`.
 2. **Micrófono débil.** Con los 4 micrófonos activos el driver del ES7210 pasa solo a **TDM**, pero el I2S los leía en estándar estéreo y no separaba los slots. Ahora el RX va en TDM de 4 slots, igual que el firmware de fábrica (Xiaozhi), y se entrega solo el slot 0 (micrófono derecho; el slot 1 es la referencia del altavoz para AEC, el 2 el micrófono izquierdo). La ganancia baja de 37.5 a **30 dB** porque la señal ya no llega atenuada: si queda floja, subir `GANANCIA_MIC_DB`. **Ojo:** la amplificación ×20 que hace la Pi sobre esta señal probablemente sobre; revisarla tras reflashear.
@@ -177,6 +177,19 @@ Sin probar todavía en la placa: hay que reflashear (modo BOOT) para que tenga e
 4. **Búferes DMA** de 6 a 8 descriptores (120 ms) para reducir chasquidos.
 
 Se mantiene 16 kHz (la comunidad recomienda 48 kHz contra chasquidos periódicos en UAC, pero el STT trabaja a 16 kHz; cambiarlo solo si aparecen clics cada 1–2 s).
+
+**Medido en Windows (WASAPI, 16 kHz, volumen del sistema al 100 %):**
+
+| Prueba | Resultado |
+|---|---|
+| Ruido de fondo (2 s en silencio) | pico −36 dBFS, RMS −50 dBFS |
+| Voz a distancia de uso (6 s) | pico 22 % FS (−13 dBFS), RMS −30 dBFS, sin recortes; antes 3–8 % FS |
+| Altavoz captado por el mic (tono 440 Hz a −6 dBFS + barrido 200–4000 Hz) | pico 40 % FS, sin recortes; nivel crece con la frecuencia (sonido acústico, no la referencia AEC), así que `SLOT_MIC = 0` es correcto |
+| 3.er armónico del tono de 440 Hz | −20 dB respecto al fundamental (probablemente el altavoz pequeño en graves; pendiente de confirmar de oído) |
+
+La normalización del STT en la Pi (`_stt_engine.py`) no necesita cambios: `GANANCIA_MAX = 20` es un tope, no una ganancia fija; normaliza el pico a 0.9 y con el nivel nuevo aplica unas ×4.
+
+Pendiente: confirmar de oído que el altavoz no suena rasposo al 100 % (si suena bajo, subir `VOLUMEN_MAX` a 80–85; si rasposo, bajar a 65–70) y comprobar la transcripción con frases reales, porque una prueba con Whisper *tiny* devolvió "hola hola hola…".
 
 ### Al grabar se pierde el acceso por USB
 
