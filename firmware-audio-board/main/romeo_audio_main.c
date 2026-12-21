@@ -100,7 +100,12 @@ static const char *TAG = "romeo_audio";
  * del altavoz (para AEC: NO usar como microfono, trae el propio audio de
  * Romeo), slot 2 = microfono izquierdo, slot 3 = sin conectar. */
 #define SLOTS_TDM_MIC   4
+#ifndef SLOT_MIC
 #define SLOT_MIC        0    /* 0 o 2; nunca 1 (es el eco del altavoz) */
+#endif
+/* Para medir lo que sale del DAC por cable, sin pasar por el aire: compilar
+ * con -DROMEO_SLOT_MIC=1 y el "microfono" USB entrega la referencia del
+ * altavoz (slot 1). Solo para diagnostico. */
 
 /* Con la lectura TDM correcta la senal ya no llega atenuada, asi que se
  * vuelve a 30 dB (el valor por defecto del driver y del firmware de fabrica)
