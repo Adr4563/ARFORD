@@ -13,6 +13,7 @@
 
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"   /* define I2S_NUM_0 y los tipos del bus I2S */
+#include "driver/i2s_tdm.h"   /* los microfonos (ES7210) se leen en TDM */
 #include "esp_check.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
@@ -65,6 +66,64 @@ static const char *TAG = "romeo_audio";
 #define CANALES_MIC     1
 #define CANALES_SPK     1
 
+/* ------------------------------------------------------- volumen ---------
+ *
+ * CAUSA DE LA DISTORSION DEL ALTAVOZ (corregida aqui).
+ *
+ * esp_codec_dev traduce el volumen 0-100 a dB con una curva lineal
+ * (0 -> -50 dB, 100 -> 0 dB) y ademas le RESTA la "ganancia de hardware"
+ * 20*log10(3.3 V / 5.0 V) = -3.6 dB (esp_codec_dev_vol.c y es8311.c), o sea,
+ * le SUMA 3.6 dB. Resultado: con el volumen del host al 100 % el DAC del
+ * ES8311 queda en +3.6 dB, por ENCIMA de la escala completa, y cualquier voz
+ * normalizada (Piper) recorta digitalmente antes incluso de llegar al
+ * amplificador NS4150B. Por eso sonaba igual de mal en la Pi que en la PC:
+ * Windows y ALSA arrancan las tarjetas nuevas al 100 %.
+ *
+ * Solucion: el volumen que manda el host (0-100) se escala a 0-VOLUMEN_MAX.
+ * Con 75 el maximo real queda en -12.5 + 3.6 = -8.9 dB en el DAC, que es lo
+ * que recomienda la comunidad para esta placa (75-80 %) y lo que deja margen
+ * al NS4150B y al altavoz pequeno. Si suena bajo con el host al 100 %, subir
+ * a 80-85; si a tope sigue rasposo, bajar a 65-70. */
+#define VOLUMEN_MAX     75
+#define VOLUMEN_INICIAL 60   /* en la escala del host (0-100), antes del tope */
+
+/* ------------------------------------------------------ microfonos -------
+ *
+ * Con los 4 microfonos activados el ES7210 entra en modo TDM (lo hace el
+ * driver solo, con 3 o mas), y saca 4 slots por trama. Antes se leia con el
+ * I2S en modo estandar estereo, que no sabe separar esos slots: de ahi que la
+ * voz llegara al 3-8 % de la escala y hubiera que amplificar x20 en la Pi.
+ *
+ * Ahora el RX se abre en TDM de 4 slots, igual que el firmware de fabrica
+ * (Xiaozhi, box_audio_codec.cc), y se queda solo con un slot. Mapa medido por
+ * la comunidad en esta placa: slot 0 = microfono derecho, slot 1 = referencia
+ * del altavoz (para AEC: NO usar como microfono, trae el propio audio de
+ * Romeo), slot 2 = microfono izquierdo, slot 3 = sin conectar. */
+#define SLOTS_TDM_MIC   4
+#define SLOT_MIC        0    /* 0 o 2; nunca 1 (es el eco del altavoz) */
+
+/* Con la lectura TDM correcta la senal ya no llega atenuada, asi que se
+ * vuelve a 30 dB (el valor por defecto del driver y del firmware de fabrica)
+ * en vez del tope de 37.5 dB, que ahora saturaria al hablar de cerca. Si la
+ * Pi la recibe floja, subir a 33-37.5. */
+#define GANANCIA_MIC_DB 30.0
+
+/* Bufferes DMA del I2S: 8 x 240 tramas = 120 ms a 16 kHz (el valor por
+ * defecto, 6 x 240, deja menos margen ante las rafagas del USB y produce
+ * chasquidos periodicos). */
+#define DMA_DESC_NUM    8
+#define DMA_FRAME_NUM   240
+
+/* Nombres de los microfonos del ES7210: esp_codec_dev 1.3.x los llamaba
+ * ES7120_SEL_MICx (errata) y desde 1.4.0 ES7210_SEL_MICx. Asi compila con
+ * ambas versiones. */
+#ifndef ES7210_SEL_MIC1
+#define ES7210_SEL_MIC1 ES7120_SEL_MIC1
+#define ES7210_SEL_MIC2 ES7120_SEL_MIC2
+#define ES7210_SEL_MIC3 ES7120_SEL_MIC3
+#define ES7210_SEL_MIC4 ES7120_SEL_MIC4
+#endif
+
 static esp_codec_dev_handle_t s_altavoz;
 static esp_codec_dev_handle_t s_microfono;
 static i2c_master_bus_handle_t s_bus_i2c;
@@ -85,9 +144,12 @@ static esp_err_t iniciar_i2s(void)
 {
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_PUERTO, I2S_ROLE_MASTER);
     chan.auto_clear = true;   /* que mande silencio en vez de repetir el ultimo buffer */
+    chan.dma_desc_num = DMA_DESC_NUM;
+    chan.dma_frame_num = DMA_FRAME_NUM;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan, &s_i2s_tx, &s_i2s_rx),
                         TAG, "no se pudieron crear los canales I2S");
 
+    /* TX (altavoz, ES8311): I2S estandar Philips, 16 bits, MCLK = 256 x fs. */
     i2s_std_config_t std = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUESTREO_HZ),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(
@@ -97,7 +159,7 @@ static esp_err_t iniciar_i2s(void)
             .bclk = PIN_I2S_BCLK,
             .ws = PIN_I2S_WS,
             .dout = PIN_I2S_DOUT,
-            .din = PIN_I2S_DIN,
+            .din = I2S_GPIO_UNUSED,   /* la entrada la configura el RX TDM */
             .invert_flags = {
                 .mclk_inv = false,
                 .bclk_inv = false,
@@ -106,7 +168,46 @@ static esp_err_t iniciar_i2s(void)
         },
     };
     ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_i2s_tx, &std), TAG, "I2S tx");
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_i2s_rx, &std), TAG, "I2S rx");
+
+    /* RX (microfonos, ES7210): TDM de 4 slots de 16 bits, la misma
+     * configuracion que el firmware de fabrica de esta placa. Ver la nota de
+     * SLOTS_TDM_MIC mas arriba. */
+    i2s_tdm_config_t tdm = {
+        .clk_cfg = {
+            .sample_rate_hz = MUESTREO_HZ,
+            .clk_src = I2S_CLK_SRC_DEFAULT,
+            .ext_clk_freq_hz = 0,
+            .mclk_multiple = I2S_MCLK_MULTIPLE_256,
+            .bclk_div = 8,
+        },
+        .slot_cfg = {
+            .data_bit_width = I2S_DATA_BIT_WIDTH_16BIT,
+            .slot_bit_width = I2S_SLOT_BIT_WIDTH_AUTO,
+            .slot_mode = I2S_SLOT_MODE_STEREO,
+            .slot_mask = I2S_TDM_SLOT0 | I2S_TDM_SLOT1 | I2S_TDM_SLOT2 | I2S_TDM_SLOT3,
+            .ws_width = I2S_TDM_AUTO_WS_WIDTH,
+            .ws_pol = false,
+            .bit_shift = true,
+            .left_align = false,
+            .big_endian = false,
+            .bit_order_lsb = false,
+            .skip_mask = false,
+            .total_slot = I2S_TDM_AUTO_SLOT_NUM,
+        },
+        .gpio_cfg = {
+            .mclk = PIN_I2S_MCLK,
+            .bclk = PIN_I2S_BCLK,
+            .ws = PIN_I2S_WS,
+            .dout = I2S_GPIO_UNUSED,
+            .din = PIN_I2S_DIN,
+            .invert_flags = {
+                .mclk_inv = false,
+                .bclk_inv = false,
+                .ws_inv = false,
+            },
+        },
+    };
+    ESP_RETURN_ON_ERROR(i2s_channel_init_tdm_mode(s_i2s_rx, &tdm), TAG, "I2S rx (TDM)");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_i2s_tx), TAG, "habilitar tx");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_i2s_rx), TAG, "habilitar rx");
 
@@ -128,18 +229,42 @@ static esp_err_t habilitar_amplificador(void)
     ESP_RETURN_ON_ERROR(i2c_master_bus_add_device(s_bus_i2c, &cfg, &dev),
                         TAG, "no se pudo hablar con el TCA9555");
 
-    /* Puerto 1 bit 0 como SALIDA (un 0 en el registro de configuracion). */
+    /* El TCA9555 arranca con sus registros de salida en 0xFF: si se pasa el
+     * pin a salida sin mas, el amplificador se enciende de golpe en ese mismo
+     * instante (golpe seco en el altavoz). Primero se deja el valor a 0... */
+    uint8_t bajo[2] = {TCA9555_REG_SALIDA1, 0x00};
+    ESP_RETURN_ON_ERROR(i2c_master_transmit(dev, bajo, sizeof(bajo), 100),
+                        TAG, "fallo al preparar el expansor");
+
+    /* ...luego Puerto 1 bit 0 como SALIDA (un 0 en el registro de
+     * configuracion), todavia apagado... */
     uint8_t conf[2] = {TCA9555_REG_CONFIG1, (uint8_t)~TCA9555_BIT_PA_EN};
     ESP_RETURN_ON_ERROR(i2c_master_transmit(dev, conf, sizeof(conf), 100),
                         TAG, "fallo al configurar el expansor");
 
-    /* Y ahora a 1 para encender el amplificador. */
+    /* ...se da tiempo a que el ES8311 estabilice su referencia analogica
+     * (VMID), y solo entonces se enciende el amplificador. */
+    vTaskDelay(pdMS_TO_TICKS(100));
     uint8_t alto[2] = {TCA9555_REG_SALIDA1, TCA9555_BIT_PA_EN};
     ESP_RETURN_ON_ERROR(i2c_master_transmit(dev, alto, sizeof(alto), 100),
                         TAG, "fallo al encender el amplificador");
 
     ESP_LOGI(TAG, "amplificador habilitado (EXIO8)");
     return ESP_OK;
+}
+
+/* ------------------------------------------------------------ volumen ---- */
+
+/* Escala el volumen del host (0-100) a 0-VOLUMEN_MAX antes de pasarlo al
+ * ES8311. Es el tope que evita el recorte: ver la nota de VOLUMEN_MAX. */
+static void fijar_volumen(uint32_t volumen_host)
+{
+    if (volumen_host > 100) {
+        volumen_host = 100;
+    }
+    int real = (int)(volumen_host * VOLUMEN_MAX / 100);
+    esp_codec_dev_set_out_vol(s_altavoz, real);
+    ESP_LOGI(TAG, "volumen: host %u%% -> codec %d%%", (unsigned)volumen_host, real);
 }
 
 /* ------------------------------------------------------------- codecs ----- */
@@ -156,7 +281,8 @@ static esp_err_t iniciar_audio(void)
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus_i2c), TAG, "I2C");
 
-    ESP_RETURN_ON_ERROR(habilitar_amplificador(), TAG, "amplificador");
+    /* El amplificador ya NO se enciende aqui: se hace al final, con los
+     * codecs abiertos y el volumen fijado (ver habilitar_amplificador). */
     ESP_RETURN_ON_ERROR(iniciar_i2s(), TAG, "I2S");
 
     audio_codec_i2s_cfg_t i2s_cfg = {
@@ -206,8 +332,8 @@ static esp_err_t iniciar_audio(void)
          * whisper necesita 26-31%: compatible con estar midiendo fuga entre
          * canales en vez de los microfonos. Habilitar los cuatro cubre las dos
          * posibilidades sin tener que adivinar el cableado. */
-        .mic_selected = ES7120_SEL_MIC1 | ES7120_SEL_MIC2
-                      | ES7120_SEL_MIC3 | ES7120_SEL_MIC4,
+        .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2
+                      | ES7210_SEL_MIC3 | ES7210_SEL_MIC4,
     };
     const audio_codec_if_t *if_7210 = es7210_codec_new(&cfg_7210);
     ESP_RETURN_ON_FALSE(if_7210, ESP_FAIL, TAG, "ES7210 no responde");
@@ -226,25 +352,39 @@ static esp_err_t iniciar_audio(void)
     };
     s_microfono = esp_codec_dev_new(&dev_mic);
 
-    esp_codec_dev_sample_info_t fs = {
+    /* Altavoz: mono, 16 bits (esp_codec_dev lo pone en el slot izquierdo,
+     * que es el que lee el ES8311). Se abre en silencio para que el ES8311
+     * no suelte nada mientras se configura. */
+    esp_codec_dev_sample_info_t fs_spk = {
         .bits_per_sample = BITS_MUESTRA,
-        .channel = 1,
+        .channel = CANALES_SPK,
         .sample_rate = MUESTREO_HZ,
     };
-    ESP_RETURN_ON_ERROR(esp_codec_dev_open(s_altavoz, &fs), TAG, "abrir altavoz");
-    ESP_RETURN_ON_ERROR(esp_codec_dev_open(s_microfono, &fs), TAG, "abrir mic");
+    ESP_RETURN_ON_ERROR(esp_codec_dev_open(s_altavoz, &fs_spk), TAG, "abrir altavoz");
+    esp_codec_dev_set_out_mute(s_altavoz, true);
 
-    esp_codec_dev_set_out_vol(s_altavoz, 70);
-    /* 37.5 dB es el TOPE del ES7210 (registro 14 de su tabla de ganancia).
-     * Antes estaba en 30.0 y la voz llegaba a la Pi con un pico del 2-8% de
-     * la escala -- medido hablando a 20-30 cm. whisper necesita 26-31% o
-     * alucina en vez de transcribir (devolvia "[Musica]" o repetia la misma
-     * palabra), asi que se sube al maximo: son 7.5 dB mas, unas 2.4x de
-     * senal. Si aun asi queda corto, lo que falta no es ganancia de codec
-     * sino distancia o un microfono mejor. */
-    esp_codec_dev_set_in_gain(s_microfono, 37.5);
+    /* Microfono: 4 slots TDM, pero con la mascara solo se entrega SLOT_MIC,
+     * asi que esp_codec_dev_read() devuelve directamente audio mono. Mismo
+     * patron que el firmware de fabrica (channel = 4 + channel_mask). */
+    esp_codec_dev_sample_info_t fs_mic = {
+        .bits_per_sample = BITS_MUESTRA,
+        .channel = SLOTS_TDM_MIC,
+        .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(SLOT_MIC),
+        .sample_rate = MUESTREO_HZ,
+    };
+    ESP_RETURN_ON_ERROR(esp_codec_dev_open(s_microfono, &fs_mic), TAG, "abrir mic");
+    esp_codec_dev_set_in_channel_gain(s_microfono,
+                                      ESP_CODEC_DEV_MAKE_CHANNEL_MASK(SLOT_MIC),
+                                      GANANCIA_MIC_DB);
 
-    ESP_LOGI(TAG, "codecs listos: %d Hz, %d bits, mono", MUESTREO_HZ, BITS_MUESTRA);
+    fijar_volumen(VOLUMEN_INICIAL);
+    esp_codec_dev_set_out_mute(s_altavoz, false);
+
+    /* Ultimo paso: con el DAC ya estable, encender el amplificador. */
+    ESP_RETURN_ON_ERROR(habilitar_amplificador(), TAG, "amplificador");
+
+    ESP_LOGI(TAG, "codecs listos: %d Hz, %d bits, mic=slot %d (TDM), volumen max %d%%",
+             MUESTREO_HZ, BITS_MUESTRA, SLOT_MIC, VOLUMEN_MAX);
     return ESP_OK;
 }
 
@@ -276,7 +416,7 @@ static esp_err_t cb_altavoz(uint8_t *buf, size_t largo, void *arg)
 static void cb_volumen(uint32_t volumen, void *arg)
 {
     (void)arg;
-    esp_codec_dev_set_out_vol(s_altavoz, (int)volumen);
+    fijar_volumen(volumen);
 }
 
 static void cb_silencio(uint32_t silenciar, void *arg)
@@ -396,9 +536,9 @@ static void diagnostico(void)
     ESP_LOGW(TAG, "Habla fuerte cerca de la placa durante toda la prueba.");
     ESP_LOGW(TAG, "RMS cercano a 0 = no capta. RMS > 50 = capta de verdad.");
 
-    const uint8_t dos = ES7120_SEL_MIC1 | ES7120_SEL_MIC2;
-    const uint8_t cuatro = ES7120_SEL_MIC1 | ES7120_SEL_MIC2 |
-                           ES7120_SEL_MIC3 | ES7120_SEL_MIC4;
+    const uint8_t dos = ES7210_SEL_MIC1 | ES7210_SEL_MIC2;
+    const uint8_t cuatro = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 |
+                           ES7210_SEL_MIC3 | ES7210_SEL_MIC4;
 
     struct { int din; int dout; uint8_t mics; bool tdm; const char *nombre; } pruebas[] = {
         {16, 15, dos,    false, "A: din=16 dout=15, 2 mics, estandar (documentado)"},

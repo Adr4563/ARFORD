@@ -167,6 +167,17 @@ Medido en la Pi el 4 de octubre de 2026, el micrófono **entrega señal real** (
 
 Si vuelve a dar silencio, sigue disponible la **compilación de diagnóstico** (`sdkconfig.diag` + `ROMEO_MODO_DIAG`), que no activa el USB de audio —así conserva el puerto serie y sus logs— y mide el nivel de señal en las cuatro combinaciones posibles.
 
+### Corregido (21 dic 2026): altavoz distorsionado y micrófono débil
+
+Sin probar todavía en la placa: hay que reflashear (modo BOOT) para que tenga efecto. Compilado sin errores contra IDF 5.5.1 + `esp_codec_dev` 1.3.5.
+
+1. **Altavoz recortado (distorsión).** `esp_codec_dev` traduce el volumen 0–100 a −50…0 dB y además le suma 3.6 dB de "ganancia de hardware" (`20·log10(3.3/5.0)`, que se resta en `es8311_set_vol`). Con el host al 100 % —valor por defecto en Windows y ALSA— el DAC quedaba en **+3.6 dB, por encima de la escala completa**, y la voz recortaba antes de llegar al NS4150B. Por eso sonaba igual de mal en la Pi que en la PC. Ahora el volumen del host se escala a `0–VOLUMEN_MAX` (75 → máximo real −8.9 dB). Ajustable en `romeo_audio_main.c`.
+2. **Micrófono débil.** Con los 4 micrófonos activos el driver del ES7210 pasa solo a **TDM**, pero el I2S los leía en estándar estéreo y no separaba los slots. Ahora el RX va en TDM de 4 slots, igual que el firmware de fábrica (Xiaozhi), y se entrega solo el slot 0 (micrófono derecho; el slot 1 es la referencia del altavoz para AEC, el 2 el micrófono izquierdo). La ganancia baja de 37.5 a **30 dB** porque la señal ya no llega atenuada: si queda floja, subir `GANANCIA_MIC_DB`. **Ojo:** la amplificación ×20 que hace la Pi sobre esta señal probablemente sobre; revisarla tras reflashear.
+3. **Golpe al encender.** El amplificador (EXIO8) se enciende ahora al final, con los códecs abiertos, 100 ms después y partiendo de la salida a 0.
+4. **Búferes DMA** de 6 a 8 descriptores (120 ms) para reducir chasquidos.
+
+Se mantiene 16 kHz (la comunidad recomienda 48 kHz contra chasquidos periódicos en UAC, pero el STT trabaja a 16 kHz; cambiarlo solo si aparecen clics cada 1–2 s).
+
 ### Al grabar se pierde el acceso por USB
 
 Cuando TinyUSB toma el bus, la placa deja de exponer puerto serie: las tres interfaces USB pasan a ser de clase Audio, `/dev/ttyACM0` desaparece y `esptool` ya no puede alcanzarla.
